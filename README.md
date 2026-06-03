@@ -14,6 +14,12 @@ Companion to my [PrevenSalud AI CRM](https://github.com/Juanllenato/prevensalud-
 | 02 | [**Lead Qualification, Enrichment & AI Routing (BANT)**](./02-lead-qualification-routing) | 19 | Validates + enriches the lead → **AI scores BANT (0-100)** → routes Hot / Warm / Cold to *different* actions (create deal + alert sales + AI outreach · nurture sequence · long-term drip) → upserts CRM. |
 | 03 | [**Invoice Approval Pipeline**](./03-invoice-approval-pipeline) | 19 | OCR (Document AI) → **3-way PO match within tolerance** → duplicate check → **AI fraud/anomaly scoring** → human approval via Slack (wait-for-webhook) when over threshold → posts to accounting, archives, notifies. |
 
+Each workflow folder has a **canvas screenshot** and a **⚙️ Configuration & Credentials** guide explaining how to wire every external node.
+
+## A note on the red node badges
+
+When you import these, several nodes show a red alert badge. **That's intentional and correct** — the workflows ship with **zero credentials or secrets**. Committing API keys to a public repo is a security risk, so credentials are left to be connected in n8n's encrypted credential store. Each README documents exactly which credential type each node needs (OpenAI, Slack bot token, Google Document AI service account, HubSpot private app, generic HTTP Header Auth) and how to set it up. *Configuring them is a 2-minute, per-service step — the engineering is the workflow itself.*
+
 ## Patterns demonstrated
 
 - **AI-in-the-loop decisioning** — LLM output drives branching (`Switch` / `IF`), not just text generation.
