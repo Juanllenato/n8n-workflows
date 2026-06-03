@@ -1,27 +1,30 @@
-# n8n Workflows — AI & Business Automation
+# n8n Workflows — Enterprise AI Automation
 
-Production-style **n8n** automation workflows by [Juan Perez](https://github.com/Juanllenato) — Applied AI Engineer.
-Each workflow is an importable `workflow.json` plus a README explaining the problem, the design, and the nodes.
+Production-grade **n8n** automations by [Juan Perez](https://github.com/Juanllenato) — Applied AI Engineer. These are not toy flows: each one **makes decisions, branches, validates, escalates to humans, and orchestrates multiple systems** — the kind of process automation companies actually pay for.
 
-These mirror automation patterns I run in real systems (see my [PrevenSalud AI CRM case study](https://github.com/Juanllenato/prevensalud-ai-crm)): document AI, LLM-generated reporting, and AI-personalized customer messaging — all with graceful fallbacks and human-in-the-loop where it matters.
+Companion to my [PrevenSalud AI CRM](https://github.com/Juanllenato/prevensalud-ai-crm) and [AI health app](https://github.com/Juanllenato/plataforma-bienestar-ai) case studies.
 
-> 🔐 No credentials are committed. Every workflow uses n8n credential references or `YOUR_*` placeholders. Import, plug in your own credentials, and run.
+> 🔐 No credentials committed — every workflow uses n8n credential references or `YOUR_*` placeholders. Import, plug in credentials, run.
 
 ## Workflows
 
-| # | Workflow | What it shows |
-|---|---|---|
-| 01 | [**Invoice OCR → Structured Data → Sheets**](./01-invoice-ocr-to-sheets) | Webhook → OCR (Google Vision) → regex parsing → Google Sheets. Document AI / data extraction. |
-| 02 | [**AI Daily Business Report**](./02-ai-daily-report) | Schedule → fetch metrics → LLM writes executive summary (with deterministic fallback) → WhatsApp. |
-| 03 | [**Abandoned Cart Recovery (AI)**](./03-abandoned-cart-recovery) | Cart event → wait → re-check → AI-personalized WhatsApp only if still abandoned. |
+| # | Workflow | Nodes | What makes it real |
+|---|---|:--:|---|
+| 01 | [**AI Support Triage & Auto-Resolution**](./01-ai-support-triage) | 18 | AI classifies (intent/urgency/sentiment) → routes by category → RAG over a knowledge base → **auto-resolves only when confidence is high & no human needed**, otherwise creates a ticket + escalates to Slack. |
+| 02 | [**Lead Qualification, Enrichment & AI Routing (BANT)**](./02-lead-qualification-routing) | 19 | Validates + enriches the lead → **AI scores BANT (0-100)** → routes Hot / Warm / Cold to *different* actions (create deal + alert sales + AI outreach · nurture sequence · long-term drip) → upserts CRM. |
+| 03 | [**Invoice Approval Pipeline**](./03-invoice-approval-pipeline) | 19 | OCR (Document AI) → **3-way PO match within tolerance** → duplicate check → **AI fraud/anomaly scoring** → human approval via Slack (wait-for-webhook) when over threshold → posts to accounting, archives, notifies. |
+
+## Patterns demonstrated
+
+- **AI-in-the-loop decisioning** — LLM output drives branching (`Switch` / `IF`), not just text generation.
+- **Confidence & risk gating** — auto-act only when safe; escalate otherwise.
+- **Human-in-the-loop approvals** — `Wait` on a resume webhook for real sign-off on high-value/risky items.
+- **Multi-system orchestration** — CRM, ERP, accounting, knowledge base, Slack, email, analytics in one flow.
+- **Resilient parsing** — every LLM call is parsed with a deterministic fallback so a bad response never crashes the run.
+- **Exception handling** — invalid/duplicate/mismatched records are flagged and routed, never silently dropped.
 
 ## How to import
-
-1. n8n → **Workflows** → **Import from File** → select a `workflow.json`.
-2. Open each credential-bound node and connect your own credential.
-3. Replace `YOUR_SHEET_ID`, `YOUR_SID`, and example URLs/numbers with yours.
-4. Activate.
+n8n → **Workflows → Import from File** → pick a `workflow.json`. Open credential-bound nodes, connect your own credentials, replace `YOUR_*` / example URLs, activate.
 
 ## Stack
-
-`n8n` · `LLM APIs (Anthropic)` · `Google Vision OCR` · `Google Sheets` · `Twilio WhatsApp` · `Webhooks` · `Schedule triggers`
+`n8n` · `LLM (OpenAI/Anthropic)` · `RAG / Knowledge base` · `Google Document AI (OCR)` · `HubSpot/CRM` · `ERP & Accounting APIs` · `Slack` · `Webhooks · Switch · IF · Merge · Wait · Code`

@@ -1,0 +1,294 @@
+{
+  "name": "AI Support Triage & Auto-Resolution",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "New Support Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1280, 400],
+      "webhookId": "support-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize inbound payload (email, webform, chat) into a single shape.\nconst b = $input.first().json.body || {};\nreturn [{ json: {\n  ticket_id: b.id || ('T-' + Math.floor((+new Date())/1000)),\n  customer_email: (b.email || '').toLowerCase().trim(),\n  channel: b.channel || 'email',\n  subject: (b.subject || '').slice(0, 200),\n  message: (b.message || b.text || '').slice(0, 4000),\n  received_at: new Date().toISOString()\n} }];"
+      },
+      "id": "node-normalize",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1060, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"You are a support triage classifier. Return JSON with keys: category (one of billing|technical|account|other), urgency (1-5 integer), sentiment (negative|neutral|positive), language (ISO code), needs_human (boolean), summary (string). Base it ONLY on the ticket.\" },\n    { \"role\": \"user\", \"content\": \"Subject: {{ $json.subject }}\\nMessage: {{ $json.message }}\" }\n  ]\n}",
+        "options": {}
+      },
+      "id": "node-classify",
+      "name": "AI: Classify Ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-840, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge the classification back onto the ticket.\nconst ticket = $('Normalize Input').first().json;\nlet c = {};\ntry { c = JSON.parse($input.first().json.choices[0].message.content); } catch (e) { c = { category: 'other', urgency: 3, sentiment: 'neutral', needs_human: true, summary: 'unparsed' }; }\nreturn [{ json: { ...ticket, ...c } }];"
+      },
+      "id": "node-parse",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-620, 400]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            { "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ $json.category }}", "rightValue": "billing", "operator": { "type": "string", "operation": "equals" } } ], "combinator": "and" }, "outputKey": "billing" },
+            { "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ $json.category }}", "rightValue": "technical", "operator": { "type": "string", "operation": "equals" } } ], "combinator": "and" }, "outputKey": "technical" },
+            { "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ $json.category }}", "rightValue": "account", "operator": { "type": "string", "operation": "equals" } } ], "combinator": "and" }, "outputKey": "account" }
+          ]
+        },
+        "options": { "fallbackOutput": "extra" }
+      },
+      "id": "node-switch",
+      "name": "Route by Category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [-400, 400]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.your-crm.com/v1/accounts?email={{ $json.customer_email }}",
+        "options": {}
+      },
+      "id": "node-crm-billing",
+      "name": "Lookup Billing Account",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-160, 140]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.your-crm.com/v1/accounts?email={{ $json.customer_email }}",
+        "options": {}
+      },
+      "id": "node-crm-account",
+      "name": "Lookup Account Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-160, 520]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-kb.com/v1/search",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"query\": \"{{ $json.summary }}\", \"top_k\": 5, \"category\": \"{{ $json.category }}\" }",
+        "options": {}
+      },
+      "id": "node-rag",
+      "name": "RAG: Search Knowledge Base",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [60, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"You are a support agent. Using ONLY the provided knowledge-base passages, draft a reply. Return JSON: { can_resolve (boolean), confidence (0-1), reply (string) }. If the passages do not clearly answer, set can_resolve=false.\" },\n    { \"role\": \"user\", \"content\": \"Ticket: {{ $('Parse Classification').first().json.summary }}\\nKB: {{ JSON.stringify($json) }}\" }\n  ]\n}",
+        "options": {}
+      },
+      "id": "node-draft",
+      "name": "AI: Draft Resolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [280, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ticket = $('Parse Classification').first().json;\nlet r = {};\ntry { r = JSON.parse($input.first().json.choices[0].message.content); } catch(e){ r = { can_resolve:false, confidence:0, reply:'' }; }\nreturn [{ json: { ...ticket, ...r } }];"
+      },
+      "id": "node-parse2",
+      "name": "Parse Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "version": 2 },
+          "conditions": [
+            { "leftValue": "={{ $json.can_resolve }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } },
+            { "leftValue": "={{ $json.confidence }}", "rightValue": 0.7, "operator": { "type": "number", "operation": "gte" } },
+            { "leftValue": "={{ $json.needs_human }}", "rightValue": false, "operator": { "type": "boolean", "operation": "false", "singleValue": true } },
+            { "leftValue": "={{ $json.urgency }}", "rightValue": 4, "operator": { "type": "number", "operation": "lt" } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-auto",
+      "name": "Confident & Safe to Auto-Resolve?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-mail.com/v1/send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"to\": \"{{ $json.customer_email }}\", \"subject\": \"Re: {{ $json.subject }}\", \"body\": {{ JSON.stringify($json.reply) }} }",
+        "options": {}
+      },
+      "id": "node-autoreply",
+      "name": "Send Auto-Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-crm.com/v1/tickets/{{ $json.ticket_id }}/close",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"resolution\": \"ai_auto\", \"confidence\": {{ $json.confidence }} }",
+        "options": {}
+      },
+      "id": "node-close",
+      "name": "Log Resolved (CRM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-helpdesk.com/v1/tickets",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"subject\": \"{{ $json.subject }}\", \"priority\": {{ $json.urgency }}, \"category\": \"{{ $json.category }}\", \"draft\": {{ JSON.stringify($json.reply) }} }",
+        "options": {}
+      },
+      "id": "node-ticket",
+      "name": "Create Ticket + AI Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"channel\": \"#support\", \"text\": \":rotating_light: *{{ $json.category }}* | urgency {{ $json.urgency }}/5 | {{ $json.sentiment }} sentiment\\n{{ $json.summary }}\" }",
+        "options": {}
+      },
+      "id": "node-slack",
+      "name": "Escalate to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 560]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "node-merge",
+      "name": "Merge Outcomes",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1400, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-analytics.com/v1/events",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"event\": \"ticket_triaged\", \"category\": \"{{ $json.category }}\", \"auto_resolved\": {{ $json.can_resolve }} }",
+        "options": {}
+      },
+      "id": "node-analytics",
+      "name": "Track Metrics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1620, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true, \"ticket_id\": \"{{ $('Parse Classification').first().json.ticket_id }}\" }",
+        "options": {}
+      },
+      "id": "node-respond",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1840, 400]
+    }
+  ],
+  "connections": {
+    "New Support Request": { "main": [[{ "node": "Normalize Input", "type": "main", "index": 0 }]] },
+    "Normalize Input": { "main": [[{ "node": "AI: Classify Ticket", "type": "main", "index": 0 }]] },
+    "AI: Classify Ticket": { "main": [[{ "node": "Parse Classification", "type": "main", "index": 0 }]] },
+    "Parse Classification": { "main": [[{ "node": "Route by Category", "type": "main", "index": 0 }]] },
+    "Route by Category": {
+      "main": [
+        [{ "node": "Lookup Billing Account", "type": "main", "index": 0 }],
+        [{ "node": "RAG: Search Knowledge Base", "type": "main", "index": 0 }],
+        [{ "node": "Lookup Account Status", "type": "main", "index": 0 }],
+        [{ "node": "RAG: Search Knowledge Base", "type": "main", "index": 0 }]
+      ]
+    },
+    "Lookup Billing Account": { "main": [[{ "node": "RAG: Search Knowledge Base", "type": "main", "index": 0 }]] },
+    "Lookup Account Status": { "main": [[{ "node": "RAG: Search Knowledge Base", "type": "main", "index": 0 }]] },
+    "RAG: Search Knowledge Base": { "main": [[{ "node": "AI: Draft Resolution", "type": "main", "index": 0 }]] },
+    "AI: Draft Resolution": { "main": [[{ "node": "Parse Draft", "type": "main", "index": 0 }]] },
+    "Parse Draft": { "main": [[{ "node": "Confident & Safe to Auto-Resolve?", "type": "main", "index": 0 }]] },
+    "Confident & Safe to Auto-Resolve?": {
+      "main": [
+        [{ "node": "Send Auto-Reply", "type": "main", "index": 0 }],
+        [{ "node": "Create Ticket + AI Draft", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Auto-Reply": { "main": [[{ "node": "Log Resolved (CRM)", "type": "main", "index": 0 }]] },
+    "Log Resolved (CRM)": { "main": [[{ "node": "Merge Outcomes", "type": "main", "index": 0 }]] },
+    "Create Ticket + AI Draft": { "main": [[{ "node": "Escalate to Slack", "type": "main", "index": 0 }]] },
+    "Escalate to Slack": { "main": [[{ "node": "Merge Outcomes", "type": "main", "index": 1 }]] },
+    "Merge Outcomes": { "main": [[{ "node": "Track Metrics", "type": "main", "index": 0 }]] },
+    "Track Metrics": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "ai" }, { "name": "support" }, { "name": "rag" }]
+}

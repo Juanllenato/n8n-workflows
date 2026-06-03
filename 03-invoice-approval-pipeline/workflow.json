@@ -1,0 +1,307 @@
+{
+  "name": "Invoice Approval Pipeline (OCR → Validation → Fraud → Approval → Posting)",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "invoice-received", "responseMode": "responseNode", "options": {} },
+      "id": "i-wh",
+      "name": "Invoice Received",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1400, 420],
+      "webhookId": "invoice-received"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://documentai.googleapis.com/v1/processors/INVOICE:process",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"rawDocument\": { \"content\": \"{{ $json.body.file_base64 }}\", \"mimeType\": \"application/pdf\" } }",
+        "options": {}
+      },
+      "id": "i-ocr",
+      "name": "OCR (Document AI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-1180, 420]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract structured fields from Document AI entities (with fallbacks).\nconst doc = $input.first().json.document || {};\nconst ents = doc.entities || [];\nconst pick = (t) => (ents.find(e => e.type === t)?.normalizedValue?.text) || (ents.find(e => e.type === t)?.mentionText) || null;\nconst amount = Number((pick('total_amount')||'0').replace(/[^0-9.]/g,'')) || 0;\nreturn [{ json: {\n  invoice_id: 'INV-' + Math.floor((+new Date())/1000),\n  vendor: pick('supplier_name') || 'UNKNOWN_VENDOR',\n  vendor_tax_id: pick('supplier_tax_id'),\n  po_number: pick('purchase_order'),\n  invoice_number: pick('invoice_id'),\n  amount,\n  currency: pick('currency') || 'USD',\n  invoice_date: pick('invoice_date'),\n  line_items: (ents.filter(e=>e.type==='line_item')||[]).length,\n  parsed_at: new Date().toISOString()\n} }];"
+      },
+      "id": "i-extract",
+      "name": "Extract Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-960, 420]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.your-erp.com/v1/purchase-orders/{{ $json.po_number }}",
+        "options": {}
+      },
+      "id": "i-po",
+      "name": "Fetch Matching PO",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-740, 420]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "version": 2 },
+          "conditions": [
+            { "leftValue": "={{ $json.id }}", "rightValue": "", "operator": { "type": "string", "operation": "notEmpty", "singleValue": true } },
+            { "leftValue": "={{ Math.abs($json.total - $('Extract Fields').first().json.amount) <= ($json.total * 0.02) }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "i-match",
+      "name": "PO Match & Within 2%?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [-520, 420]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.your-erp.com/v1/invoices?vendor={{ $('Extract Fields').first().json.vendor }}&number={{ $('Extract Fields').first().json.invoice_number }}",
+        "options": {}
+      },
+      "id": "i-dup",
+      "name": "Duplicate Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-300, 300]
+    },
+    {
+      "parameters": {
+        "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ ($json.results || []).length }}", "rightValue": 0, "operator": { "type": "number", "operation": "equals" } } ], "combinator": "and" },
+        "options": {}
+      },
+      "id": "i-isdup",
+      "name": "Not a Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [-80, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"You are an AP fraud-risk analyst. Given an invoice and the vendor's historical pattern, return JSON: { risk_score (0-100), flags (array of strings), recommendation (auto_approve|review|reject) }. Flag round numbers, new bank details, amount far above vendor average, weekend dates, or missing tax id.\" },\n    { \"role\": \"user\", \"content\": \"Invoice: {{ JSON.stringify($('Extract Fields').first().json) }}\" }\n  ]\n}",
+        "options": {}
+      },
+      "id": "i-fraud",
+      "name": "AI: Fraud / Anomaly Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [140, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('Extract Fields').first().json;\nlet f = {};\ntry { f = JSON.parse($input.first().json.choices[0].message.content); } catch(e){ f = { risk_score: 100, flags:['unparsed'], recommendation:'review' }; }\nconst THRESHOLD = 5000;\nconst needs_human = inv.amount >= THRESHOLD || f.risk_score >= 50 || f.recommendation !== 'auto_approve';\nreturn [{ json: { ...inv, ...f, needs_human, approval_threshold: THRESHOLD } }];"
+      },
+      "id": "i-decide",
+      "name": "Decision Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [360, 300]
+    },
+    {
+      "parameters": {
+        "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ $json.needs_human }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } } ], "combinator": "and" },
+        "options": {}
+      },
+      "id": "i-needhuman",
+      "name": "Needs Human Approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [580, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"channel\": \"#ap-approvals\", \"text\": \":memo: Approval needed: *{{ $json.vendor }}* {{ $json.currency }} {{ $json.amount }} (risk {{ $json.risk_score }})\\nApprove: {{ $execution.resumeUrl }}?d=approved | Reject: {{ $execution.resumeUrl }}?d=rejected\" }",
+        "options": {}
+      },
+      "id": "i-askapproval",
+      "name": "Request Approval (Slack)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [800, 120]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "i-wait",
+      "name": "Wait for Approval",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1020, 120],
+      "webhookId": "invoice-approval-resume"
+    },
+    {
+      "parameters": {
+        "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ $json.query?.d || $json.body?.d }}", "rightValue": "approved", "operator": { "type": "string", "operation": "equals" } } ], "combinator": "and" },
+        "options": {}
+      },
+      "id": "i-approved",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1240, 120]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-accounting.com/v1/bills",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"vendor\": \"{{ $('Decision Engine').first().json.vendor }}\", \"amount\": {{ $('Decision Engine').first().json.amount }}, \"currency\": \"{{ $('Decision Engine').first().json.currency }}\", \"po\": \"{{ $('Decision Engine').first().json.po_number }}\", \"status\": \"approved\" }",
+        "options": {}
+      },
+      "id": "i-post",
+      "name": "Post to Accounting",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-storage.com/v1/archive",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"invoice_id\": \"{{ $('Decision Engine').first().json.invoice_id }}\", \"folder\": \"posted\" }",
+        "options": {}
+      },
+      "id": "i-archive",
+      "name": "Archive Document",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"channel\": \"#finance\", \"text\": \":white_check_mark: Posted {{ $('Decision Engine').first().json.vendor }} {{ $('Decision Engine').first().json.amount }}\" }",
+        "options": {}
+      },
+      "id": "i-notifyok",
+      "name": "Notify Finance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1900, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"channel\": \"#ap-approvals\", \"text\": \":x: Invoice rejected: {{ $('Decision Engine').first().json.vendor }} {{ $('Decision Engine').first().json.amount }}\" }",
+        "options": {}
+      },
+      "id": "i-reject",
+      "name": "Notify Rejected",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1460, 520]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"channel\": \"#ap-exceptions\", \"text\": \":warning: PO mismatch / duplicate: {{ $('Extract Fields').first().json.vendor }} {{ $('Extract Fields').first().json.amount }}\" }",
+        "options": {}
+      },
+      "id": "i-exception",
+      "name": "Flag Exception",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-300, 620]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true, \"invoice_id\": \"{{ $('Extract Fields').first().json.invoice_id }}\" }",
+        "options": {}
+      },
+      "id": "i-resp",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-80, 620]
+    }
+  ],
+  "connections": {
+    "Invoice Received": { "main": [[{ "node": "OCR (Document AI)", "type": "main", "index": 0 }]] },
+    "OCR (Document AI)": { "main": [[{ "node": "Extract Fields", "type": "main", "index": 0 }]] },
+    "Extract Fields": { "main": [[{ "node": "Fetch Matching PO", "type": "main", "index": 0 }]] },
+    "Fetch Matching PO": { "main": [[{ "node": "PO Match & Within 2%?", "type": "main", "index": 0 }]] },
+    "PO Match & Within 2%?": {
+      "main": [
+        [{ "node": "Duplicate Check", "type": "main", "index": 0 }],
+        [{ "node": "Flag Exception", "type": "main", "index": 0 }]
+      ]
+    },
+    "Duplicate Check": { "main": [[{ "node": "Not a Duplicate?", "type": "main", "index": 0 }]] },
+    "Not a Duplicate?": {
+      "main": [
+        [{ "node": "AI: Fraud / Anomaly Check", "type": "main", "index": 0 }],
+        [{ "node": "Flag Exception", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI: Fraud / Anomaly Check": { "main": [[{ "node": "Decision Engine", "type": "main", "index": 0 }]] },
+    "Decision Engine": { "main": [[{ "node": "Needs Human Approval?", "type": "main", "index": 0 }]] },
+    "Needs Human Approval?": {
+      "main": [
+        [{ "node": "Request Approval (Slack)", "type": "main", "index": 0 }],
+        [{ "node": "Post to Accounting", "type": "main", "index": 0 }]
+      ]
+    },
+    "Request Approval (Slack)": { "main": [[{ "node": "Wait for Approval", "type": "main", "index": 0 }]] },
+    "Wait for Approval": { "main": [[{ "node": "Approved?", "type": "main", "index": 0 }]] },
+    "Approved?": {
+      "main": [
+        [{ "node": "Post to Accounting", "type": "main", "index": 0 }],
+        [{ "node": "Notify Rejected", "type": "main", "index": 0 }]
+      ]
+    },
+    "Post to Accounting": { "main": [[{ "node": "Archive Document", "type": "main", "index": 0 }]] },
+    "Archive Document": { "main": [[{ "node": "Notify Finance", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "ai" }, { "name": "finance" }, { "name": "ocr" }, { "name": "approval" }]
+}

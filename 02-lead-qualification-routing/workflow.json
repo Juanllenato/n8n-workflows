@@ -1,0 +1,298 @@
+{
+  "name": "Lead Qualification, Enrichment & AI Routing (BANT)",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "lead-intake", "responseMode": "responseNode", "options": {} },
+      "id": "n-wh",
+      "name": "New Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1320, 380],
+      "webhookId": "lead-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || {};\nconst email = (b.email||'').toLowerCase().trim();\nreturn [{ json: {\n  lead_id: 'L-' + Math.floor((+new Date())/1000),\n  name: b.name || '',\n  email,\n  domain: email.includes('@') ? email.split('@')[1] : '',\n  company: b.company || '',\n  message: (b.message||'').slice(0,2000),\n  source: b.source || 'web',\n  received_at: new Date().toISOString()\n} }];"
+      },
+      "id": "n-norm",
+      "name": "Normalize Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1100, 380]
+    },
+    {
+      "parameters": {
+        "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ $json.email }}", "rightValue": "@", "operator": { "type": "string", "operation": "contains" } } ], "combinator": "and" },
+        "options": {}
+      },
+      "id": "n-valid",
+      "name": "Valid Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [-880, 380]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.enrichment.com/v1/company?domain={{ $json.domain }}",
+        "options": {}
+      },
+      "id": "n-enrich-co",
+      "name": "Enrich Company",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-660, 260]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.enrichment.com/v1/person?email={{ $('Normalize Lead').first().json.email }}",
+        "options": {}
+      },
+      "id": "n-enrich-pe",
+      "name": "Enrich Person",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-440, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Normalize Lead').first().json;\nconst enr = $input.first().json || {};\nreturn [{ json: { ...lead, enrichment: enr } }];"
+      },
+      "id": "n-mergeenr",
+      "name": "Combine Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-220, 260]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"You are a B2B SDR. Score the lead with BANT. Return JSON: { budget (0-25), authority (0-25), need (0-25), timeline (0-25), score (0-100 sum), tier (hot|warm|cold), reasoning (string), suggested_next_step (string) }. hot>=75, warm 40-74, cold<40.\" },\n    { \"role\": \"user\", \"content\": \"Lead: {{ JSON.stringify($json) }}\" }\n  ]\n}",
+        "options": {}
+      },
+      "id": "n-score",
+      "name": "AI: BANT Scoring",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [0, 380]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Combine Enrichment').first().json;\nlet s = {};\ntry { s = JSON.parse($input.first().json.choices[0].message.content); } catch(e){ s = { score:0, tier:'cold', reasoning:'unparsed' }; }\nreturn [{ json: { ...lead, ...s } }];"
+      },
+      "id": "n-parsescore",
+      "name": "Parse Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 380]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            { "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ $json.tier }}", "rightValue": "hot", "operator": { "type": "string", "operation": "equals" } } ], "combinator": "and" }, "outputKey": "hot" },
+            { "conditions": { "options": { "version": 2 }, "conditions": [ { "leftValue": "={{ $json.tier }}", "rightValue": "warm", "operator": { "type": "string", "operation": "equals" } } ], "combinator": "and" }, "outputKey": "warm" }
+          ]
+        },
+        "options": { "fallbackOutput": "extra" }
+      },
+      "id": "n-switch",
+      "name": "Route by Tier",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [440, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"properties\": { \"dealname\": \"{{ $json.company || $json.name }}\", \"pipeline\": \"sales\", \"dealstage\": \"qualified\", \"amount\": 0 } }",
+        "options": {}
+      },
+      "id": "n-deal",
+      "name": "Create Deal (HubSpot)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"channel\": \"#sales\", \"text\": \":fire: HOT lead ({{ $json.score }}/100): *{{ $json.name }}* @ {{ $json.company }}\\nNext: {{ $json.suggested_next_step }}\" }",
+        "options": {}
+      },
+      "id": "n-notify",
+      "name": "Alert Sales Team",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"Write a concise, personalized first-touch outreach email (<120 words) to this qualified lead. Reference their company and likely need. Friendly, no fluff.\" },\n    { \"role\": \"user\", \"content\": \"{{ JSON.stringify($json) }}\" }\n  ]\n}",
+        "options": {}
+      },
+      "id": "n-email",
+      "name": "AI: Personalized Outreach",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-marketing.com/v1/sequences/nurture/enroll",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"email\": \"{{ $json.email }}\", \"sequence\": \"warm_nurture_14d\" }",
+        "options": {}
+      },
+      "id": "n-nurture",
+      "name": "Enroll in Nurture",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-marketing.com/v1/lists/newsletter/add",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"email\": \"{{ $json.email }}\" }",
+        "options": {}
+      },
+      "id": "n-drip",
+      "name": "Add to Long-Term Drip",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 620]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-mail.com/v1/send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"to\": \"{{ $('Parse Score').first().json.email }}\", \"subject\": \"Hello from our team\", \"body\": {{ JSON.stringify($json.choices[0].message.content) }} }",
+        "options": {}
+      },
+      "id": "n-send",
+      "name": "Send Outreach Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 80]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "numberInputs": 3,
+        "options": {}
+      },
+      "id": "n-merge",
+      "name": "Merge Paths",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1340, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"properties\": { \"email\": \"{{ $('Parse Score').first().json.email }}\", \"lead_score\": {{ $('Parse Score').first().json.score }}, \"lifecyclestage\": \"lead\" } }",
+        "options": {}
+      },
+      "id": "n-upsert",
+      "name": "Upsert CRM Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 380]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true, \"tier\": \"{{ $('Parse Score').first().json.tier }}\", \"score\": {{ $('Parse Score').first().json.score }} }",
+        "options": {}
+      },
+      "id": "n-resp",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1780, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-crm.com/v1/leads/invalid",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"raw\": {{ JSON.stringify($json) }}, \"reason\": \"invalid_email\" }",
+        "options": {}
+      },
+      "id": "n-invalid",
+      "name": "Log Invalid Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-660, 520]
+    }
+  ],
+  "connections": {
+    "New Lead": { "main": [[{ "node": "Normalize Lead", "type": "main", "index": 0 }]] },
+    "Normalize Lead": { "main": [[{ "node": "Valid Email?", "type": "main", "index": 0 }]] },
+    "Valid Email?": {
+      "main": [
+        [{ "node": "Enrich Company", "type": "main", "index": 0 }],
+        [{ "node": "Log Invalid Lead", "type": "main", "index": 0 }]
+      ]
+    },
+    "Enrich Company": { "main": [[{ "node": "Enrich Person", "type": "main", "index": 0 }]] },
+    "Enrich Person": { "main": [[{ "node": "Combine Enrichment", "type": "main", "index": 0 }]] },
+    "Combine Enrichment": { "main": [[{ "node": "AI: BANT Scoring", "type": "main", "index": 0 }]] },
+    "AI: BANT Scoring": { "main": [[{ "node": "Parse Score", "type": "main", "index": 0 }]] },
+    "Parse Score": { "main": [[{ "node": "Route by Tier", "type": "main", "index": 0 }]] },
+    "Route by Tier": {
+      "main": [
+        [{ "node": "Create Deal (HubSpot)", "type": "main", "index": 0 }],
+        [{ "node": "Enroll in Nurture", "type": "main", "index": 0 }],
+        [{ "node": "Add to Long-Term Drip", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Deal (HubSpot)": { "main": [[{ "node": "Alert Sales Team", "type": "main", "index": 0 }]] },
+    "Alert Sales Team": { "main": [[{ "node": "AI: Personalized Outreach", "type": "main", "index": 0 }]] },
+    "AI: Personalized Outreach": { "main": [[{ "node": "Send Outreach Email", "type": "main", "index": 0 }]] },
+    "Send Outreach Email": { "main": [[{ "node": "Merge Paths", "type": "main", "index": 0 }]] },
+    "Enroll in Nurture": { "main": [[{ "node": "Merge Paths", "type": "main", "index": 1 }]] },
+    "Add to Long-Term Drip": { "main": [[{ "node": "Merge Paths", "type": "main", "index": 2 }]] },
+    "Merge Paths": { "main": [[{ "node": "Upsert CRM Contact", "type": "main", "index": 0 }]] },
+    "Upsert CRM Contact": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "ai" }, { "name": "sales" }, { "name": "crm" }]
+}
