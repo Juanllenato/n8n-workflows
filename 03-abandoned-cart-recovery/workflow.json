@@ -1,0 +1,128 @@
+{
+  "name": "Abandoned Cart Recovery with AI Personalization",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cart-abandoned",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "cart-webhook",
+      "name": "Cart Abandoned Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-720, 300],
+      "webhookId": "cart-abandoned"
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "hours"
+      },
+      "id": "wait",
+      "name": "Wait 1h",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [-500, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.your-store.com/v1/carts/{{ $('Cart Abandoned Event').first().json.body.cart_id }}",
+        "options": {}
+      },
+      "id": "check-cart",
+      "name": "Re-check Cart Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-280, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "version": 2 },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "abandoned",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "still-abandoned",
+      "name": "Still Abandoned?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [-60, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "anthropic-version", "value": "2023-06-01" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-haiku-4-5\",\n  \"max_tokens\": 220,\n  \"system\": \"Eres copywriter de una marca de suplementos. Escribe un mensaje de WhatsApp calido, breve (max 50 palabras), que invite a completar la compra. Sin sonar spam. Incluye el nombre del producto.\",\n  \"messages\": [{ \"role\": \"user\", \"content\": \"Cliente: {{ $json.customer_name }}. Producto en carrito: {{ $json.product_name }}.\" }]\n}",
+        "options": {}
+      },
+      "id": "ai-copy",
+      "name": "AI: Personalized Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [160, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/YOUR_SID/Messages.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "From", "value": "whatsapp:+14155238886" },
+            { "name": "To", "value": "=whatsapp:{{ $('Re-check Cart Status').first().json.customer_phone }}" },
+            { "name": "Body", "value": "={{ $json.content[0].text }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "send",
+      "name": "Send Recovery WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [380, 200]
+    },
+    {
+      "parameters": {},
+      "id": "noop",
+      "name": "Already Purchased — Stop",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [160, 420]
+    }
+  ],
+  "connections": {
+    "Cart Abandoned Event": { "main": [[{ "node": "Wait 1h", "type": "main", "index": 0 }]] },
+    "Wait 1h": { "main": [[{ "node": "Re-check Cart Status", "type": "main", "index": 0 }]] },
+    "Re-check Cart Status": { "main": [[{ "node": "Still Abandoned?", "type": "main", "index": 0 }]] },
+    "Still Abandoned?": {
+      "main": [
+        [{ "node": "AI: Personalized Message", "type": "main", "index": 0 }],
+        [{ "node": "Already Purchased — Stop", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI: Personalized Message": { "main": [[{ "node": "Send Recovery WhatsApp", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "ai" }, { "name": "ecommerce" }, { "name": "automation" }]
+}

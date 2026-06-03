@@ -1,0 +1,90 @@
+{
+  "name": "Invoice OCR → Structured Data → Google Sheets",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "invoice-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-intake",
+      "name": "Invoice Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-680, 300],
+      "webhookId": "invoice-intake"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vision.googleapis.com/v1/images:annotate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"requests\": [\n    {\n      \"image\": { \"source\": { \"imageUri\": \"{{ $json.body.image_url }}\" } },\n      \"features\": [{ \"type\": \"DOCUMENT_TEXT_DETECTION\" }]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "ocr-vision",
+      "name": "OCR (Google Vision)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse raw OCR text into structured invoice fields.\n// Regex-first with sensible fallbacks (mirrors the production CRM OCR pipeline).\nconst text = $input.first().json.responses?.[0]?.fullTextAnnotation?.text || '';\n\nconst amountMatch = text.match(/(?:total|importe|monto)\\D{0,10}([\\d.,]{2,})/i);\nconst dateMatch = text.match(/(\\d{1,2}[\\/-]\\d{1,2}[\\/-]\\d{2,4})/);\nconst rucMatch = text.match(/\\b(\\d{11})\\b/);\nconst vendorMatch = text.split('\\n').find(l => l.trim().length > 3) || 'PROVEEDOR_DESCONOCIDO';\n\nconst toNumber = (s) => s ? Number(String(s).replace(/\\./g, '').replace(',', '.')) : null;\n\nreturn [{\n  json: {\n    vendor: vendorMatch.trim().slice(0, 80),\n    ruc: rucMatch ? rucMatch[1] : null,\n    amount: toNumber(amountMatch ? amountMatch[1] : null),\n    invoice_date: dateMatch ? dateMatch[1] : null,\n    status: amountMatch ? 'PENDIENTE_CONFIRMACION' : 'REVISAR_MANUAL',\n    raw_text: text.slice(0, 1000),\n    received_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "parse-fields",
+      "name": "Parse Invoice Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "value": "YOUR_SHEET_ID", "mode": "id" },
+        "sheetName": { "__rl": true, "value": "Egresos", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Fecha": "={{ $json.invoice_date }}",
+            "Proveedor": "={{ $json.vendor }}",
+            "RUC": "={{ $json.ruc }}",
+            "Monto": "={{ $json.amount }}",
+            "Estado": "={{ $json.status }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "append-sheet",
+      "name": "Append to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-20, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"ok\": true,\n  \"extracted\": {{ JSON.stringify($json) }}\n}",
+        "options": {}
+      },
+      "id": "respond",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [200, 300]
+    }
+  ],
+  "connections": {
+    "Invoice Webhook": { "main": [[{ "node": "OCR (Google Vision)", "type": "main", "index": 0 }]] },
+    "OCR (Google Vision)": { "main": [[{ "node": "Parse Invoice Fields", "type": "main", "index": 0 }]] },
+    "Parse Invoice Fields": { "main": [[{ "node": "Append to Sheet", "type": "main", "index": 0 }]] },
+    "Append to Sheet": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "ocr" }, { "name": "automation" }]
+}
