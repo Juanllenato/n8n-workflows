@@ -1,5 +1,13 @@
 # n8n Workflows — Enterprise AI Automation
 
+<p>
+  <img src="https://img.shields.io/badge/n8n-automation-EA4B71?style=flat-square&logo=n8n&logoColor=white" />
+  <img src="https://img.shields.io/badge/AI-decisioning-6C2BD9?style=flat-square" />
+  <img src="https://img.shields.io/badge/RAG-grounded-0EA5E9?style=flat-square" />
+  <img src="https://img.shields.io/badge/Human--in--the--loop-approvals-22C55E?style=flat-square" />
+  <img src="https://img.shields.io/badge/18--19-nodes%20each-F59E0B?style=flat-square" />
+</p>
+
 Production-grade **n8n** automations by [Juan Perez](https://github.com/Juanllenato) — Applied AI Engineer. These are not toy flows: each one **makes decisions, branches, validates, escalates to humans, and orchestrates multiple systems** — the kind of process automation companies actually pay for.
 
 Companion to my [PrevenSalud AI CRM](https://github.com/Juanllenato/prevensalud-ai-crm) and [AI health app](https://github.com/Juanllenato/plataforma-bienestar-ai) case studies.
